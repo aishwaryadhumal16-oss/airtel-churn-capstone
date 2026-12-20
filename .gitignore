@@ -1,0 +1,3 @@
+.env
+data/care.db
+__pycache__/
