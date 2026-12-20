@@ -1,6 +1,6 @@
 # Airtel Care and Retention Desk: churn model and grounded care assistant
 
-All data is synthetic (see `generate_data.py`). Money is in INR. Status: **Parts A and B complete**; Parts C to E to follow.
+All data is synthetic (see `generate_data.py`). Money is in INR. Status: **Parts A to C complete**; Parts D and E to follow.
 
 ## How to run
 
@@ -14,9 +14,11 @@ python part_a_clean.py           # audit, validation, cleaning, imputation exper
 python build_db.py               # builds data/care.db (git-ignored), db_counts.csv, constraint_tests.csv
 python run_queries.py            # runs the nine queries in queries.sql into outputs/sql_<name>.csv
 python part_b_reconcile.py       # pandas and DuckDB checks, engine timings, copies q09 to outputs/subscriber_features.csv
+python part_c_stats.py           # descriptives, outliers, sampling, CLT, five tests, intervals, error rates
+pytest -q tests/test_charts.py > outputs/pytest_charts.txt    # chart contract tests (pytest.ini sets pythonpath = .)
 ```
 
-Commands for Parts C to E will be appended here as each Part is finished. No key is needed: the ticket
+Commands for Parts D and E will be appended here as each Part is finished. No key is needed: the ticket
 service and the language/embedding models are the provided offline stand-ins. `CARE_API_TOKEN` is optional and
 defaults to the public `demo-key`.
 
@@ -50,3 +52,21 @@ the subscribers who raised both a billing and a router ticket, who UNION ALL cou
 - `unique_phone` (a reused phone number): stops the same line being attached to two accounts; without it, the team could call the wrong person or the same person twice, and port-out or SIM checks would hit the wrong record.
 - `not_null_name` (a NULL name): stops a call-list row with nobody to ask for; without it, filters such as `LIKE 'A%'` in q01 would silently skip the row.
 - `fk_unknown_subscriber` (a ticket for S9999): stops an orphan ticket that belongs to nobody; without it, ticket counts and resolution times would include tickets no feature row could ever join to, so `tickets_90d` would stop adding up to 3,568.
+
+## Part C answers
+
+**C-1.** (Closed tickets, alpha 0.05, `outputs/hypothesis_tests.csv`.)
+- **T1.** H0: mean resolution time is 24 hours; H1: it is not 24. A one-sample t test, because one group is compared with a fixed target (the promise). t = 7.30, df 3,491, p below 0.001, reject H0. Care takes longer than 24 hours on average (26.07 hours), so the promise is not kept on average.
+- **T2.** H0: weekday and weekend tickets have the same mean time; H1: they differ. A two-sample test, because these are different tickets, not matched pairs. t = -1.34, df 3,490, p = 0.18, fail to reject. There is no evidence that weekend tickets are handled differently; that is not proof they are the same.
+- **T3.** H0: the mean change (before minus after) is 0; H1: it is not 0. A paired t test, because the same 30 agents are measured twice and pairing removes differences between agents. t = 4.82, df 29, p below 0.001, reject. Agents are faster after the training, by 2.47 hours on average.
+- **T4.** H0: the four metro cities have equal mean resolution time; H1: at least one differs. One-way ANOVA, because there are more than two groups and many pairwise t tests would inflate false alarms. F = 12.38, df 3, p = 5.0e-08, reject. At least one city is slower or faster; ANOVA does not say which (the intervals in `confidence_intervals.csv` point to Hyderabad, 30.12 hours, against Bengaluru, 23.55).
+- **T5.** H0: the channel mix does not depend on city; H1: it does. A chi-square test of independence, because both variables are categories and the data are counts, not means. chi-square = 42.39, df 6, p = 1.5e-07, reject. The way customers reach care differs from city to city.
+
+**C-2. Trade-off.** The measured Type I error rate (true mean 24, `error_rates.csv`) is 0.0685 at 40 tickets per study and 0.0555 at 160, both near the nominal 0.05; the small-sample excess is plausible because the data are strongly right-skewed (skew 2.06), though I did not test that explanation. At a true mean of 28 hours the power is 0.26 at 40 tickets (Type II error 0.74) and 0.8915 at 160 (Type II error 0.1085). Moving from 40 to 160 costs 120 extra tickets to review per study (four times the effort) and raises the chance of catching a 4-hour slip from about one in four to nearly nine in ten.
+
+**C-3.**
+- **City bar chart.** Audience: regional care managers. Message: "Hyderabad tickets take 30.1 hours on average, 6.6 more than Bengaluru." A bar chart fits because it compares one number across four categories, and the y-axis starts at 0 so the bar lengths are honest.
+- **Resolution histogram.** Audience: the care team lead who sets the service promise. Message: "Half of 3,492 closed tickets finish within 21.9 hours, but a long tail runs to 194." A histogram fits because the question is the shape of one continuous variable; the tail is why the mean (26.07) sits above the median and why a single average misleads.
+- **Correlation heatmap.** Audience: the analysts choosing churn features. Message: "usage_change_pct has the strongest pre-cancellation link to churn (r = -0.30)." A heatmap fits because it shows every pairwise correlation at once, including features that overlap. `retention_offer_declined` is left out of the title because it is recorded at cancellation (see Part D).
+
+**C-4. Trade-off.** For manual review of slow tickets I would use the IQR rule at 1.5 (`outliers.csv`): the fence is 59.9 hours (Q3 32.9 plus 1.5 times the IQR of 18.0) and it sends 160 tickets, about 1.8 a day over the 90 days. The stricter IQR rule at 3.0 sends only 34 (fence 86.9 hours) but misses 126 tickets between 59.9 and 86.9 hours. The looser IQR rule at 1.0 sends 254 (fence 50.9 hours), adding 94 tickets of review work for tickets only slightly past the 50.9-hour fence. The z-score rule at 3 sends 64 and is distorted by the skewed tail, which inflates the mean and standard deviation it relies on.
