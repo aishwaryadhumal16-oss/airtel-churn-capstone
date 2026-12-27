@@ -1,6 +1,6 @@
 # Airtel Care and Retention Desk: churn model and grounded care assistant
 
-All data is synthetic (see `generate_data.py`). Money is in INR. Status: **Parts A to C complete**; Parts D and E to follow.
+All data is synthetic (see `generate_data.py`). Money is in INR. Status: **Parts A to D complete**; Part E to follow.
 
 ## How to run
 
@@ -16,9 +16,10 @@ python run_queries.py            # runs the nine queries in queries.sql into out
 python part_b_reconcile.py       # pandas and DuckDB checks, engine timings, copies q09 to outputs/subscriber_features.csv
 python part_c_stats.py           # descriptives, outliers, sampling, CLT, five tests, intervals, error rates
 pytest -q tests/test_charts.py > outputs/pytest_charts.txt    # chart contract tests (pytest.ini sets pythonpath = .)
+python part_d_model.py           # leakage scan, 16-model comparison, imbalance, threshold by rupees, churn scores
 ```
 
-Commands for Parts D and E will be appended here as each Part is finished. No key is needed: the ticket
+Commands for Part E will be appended here as each Part is finished. No key is needed: the ticket
 service and the language/embedding models are the provided offline stand-ins. `CARE_API_TOKEN` is optional and
 defaults to the public `demo-key`.
 
@@ -70,3 +71,30 @@ the subscribers who raised both a billing and a router ticket, who UNION ALL cou
 - **Correlation heatmap.** Audience: the analysts choosing churn features. Message: "usage_change_pct has the strongest pre-cancellation link to churn (r = -0.30)." A heatmap fits because it shows every pairwise correlation at once, including features that overlap. `retention_offer_declined` is left out of the title because it is recorded at cancellation (see Part D).
 
 **C-4. Trade-off.** For manual review of slow tickets I would use the IQR rule at 1.5 (`outliers.csv`): the fence is 59.9 hours (Q3 32.9 plus 1.5 times the IQR of 18.0) and it sends 160 tickets, about 1.8 a day over the 90 days. The stricter IQR rule at 3.0 sends only 34 (fence 86.9 hours) but misses 126 tickets between 59.9 and 86.9 hours. The looser IQR rule at 1.0 sends 254 (fence 50.9 hours), adding 94 tickets of review work for tickets only slightly past the 50.9-hour fence. The z-score rule at 3 sends 64 and is distorted by the skewed tail, which inflates the mean and standard deviation it relies on.
+
+## Part D answers
+
+**D-1.** The two leaks are `retention_offer_declined` and `cancellation_reason`. Both are recorded as part of the cancellation process, so they are filled in when
+or after a subscriber leaves, not before; at the moment we want to predict churn they do not exist yet. `leakage_scan.csv` shows single-feature AUCs of 0.923 and 1.000
+(every honest feature is 0.72 or lower), and `leakage_model_comparison.csv` shows the effect: test AUC 0.860 on the clean features against 1.000 with the leaks, and the largest
+coefficient is 3.64 against a median of 0.17 for the others (about 21 times). One production check that would catch a similar column early is the same automated single-feature
+AUC scan on every retraining run, failing the run if any one column reaches 0.90 alone; a column that nearly predicts the target by itself is almost always recorded after it.
+
+**D-2. Trade-off.** I would ship the logistic regression (`model_comparison.csv`, 5-fold cross-validation on the training rows): CV AUC 0.878 (two-standard-deviation range 0.823 to 0.934),
+CV F1 0.545, CV accuracy 0.898 against train accuracy 0.902, so it is not overfitting. I rejected `dt_entropy` (unlimited depth): train accuracy 1.000 against CV accuracy 0.842 and CV AUC only 0.671,
+so it memorises the training rows. I rejected `rf_100`: train accuracy 0.9999 against CV accuracy 0.891, and its CV AUC of 0.851 (range 0.775 to 0.927) is below the logistic regression's
+while it fits about 26 times slower (0.158 s against 0.006 s). The cost of my pick: a linear model cannot capture interactions, and the closest rival, `gb_lr0.1` (CV AUC 0.870), is within one
+standard deviation of it, so I cannot claim the logistic regression is truly better, only that it is not worse, is far easier to explain through its coefficients, and is faster and safer from overfitting.
+
+**D-3. Trade-off.** (`imbalance_comparison.csv`, 478 test rows, cut-off 0.5.) With no correction accuracy is 0.885 but recall is only 0.348; class weighting lifts recall to 0.758 and SMOTE to 0.742, while accuracy falls to 0.791 and 0.793.
+The lazy model that predicts "no churn" for everyone already scores 0.862 accuracy, so accuracy is the wrong yardstick here. For a retention call list I would ship class weighting: its numbers are
+as good as SMOTE's (F1 0.500 against 0.498) without synthetic rows or an extra library. The cost: precision drops from 0.657 to 0.373, so about 63 of every 100 people called are not churners, and the
+predicted probabilities are no longer true probabilities. That is why the churn scores in Part D use the plain model with a threshold chosen by money instead.
+
+**D-4. Trade-off.** (`threshold_table.csv`, `chosen_threshold.json`.) The net-value threshold is 0.30 with INR 27,160; the F1-optimal threshold is 0.25 with INR 26,700 on the 478 test subscribers, so choosing F1 instead
+loses INR 460, a small amount because the F1 curve is flat between 0.25 and 0.30 (0.544 at both). With the contact cost doubled to INR 1,000 (`threshold_cost_doubled.csv`), the net value at 0.30 turns negative (INR -7,840)
+and the best of the 13 thresholds moves to 0.70 with INR 8,880. That is the edge of the tested grid, so the true optimum may lie above 0.70; the team would contact far fewer, much surer cases.
+
+**D-5.** (`lr_coefficients.csv`, standardised features.) First, `usage_change_pct` has the largest coefficient (-0.94): a subscriber whose data use is falling is the most likely to leave, so I would flag falling-usage subscribers for a retention call each month.
+Second, `contract_two-year` (-0.56) and `contract_one-year` (-0.43) lower churn compared with month-to-month, so I would offer month-to-month subscribers a discount for committing to a longer contract. The coefficients do not prove cause:
+they describe patterns in this synthetic data, not what would happen if we changed a contract. Also, a usage drop in the last month may be a symptom of leaving already under way, not an early warning, and correlated features such as `tickets_90d` (0.61) and `support_calls_30d` (0.33) share their effect between them.

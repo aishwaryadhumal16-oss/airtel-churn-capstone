@@ -1,4 +1,5 @@
 duckdb==2.0.1
+imbalanced-learn==0.14.2
 matplotlib==3.11.2
 numpy==2.5.4
 pandas==3.0.6
